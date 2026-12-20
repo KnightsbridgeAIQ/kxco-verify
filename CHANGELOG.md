@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.2 (2026-12-20)
+
+**`@noble/post-quantum` 0.7.1 to 0.8.0, exact pin.** No change to the API or its behaviour.
+
+Dependabot #38 moved the pin to 0.8.0 on main. This release publishes it. Its ML-DSA `verify()` throws on a signature of the wrong length, where 0.7.1 returned false. `verifySignature` already catches a throw from the primitive and returns false, so a wrong-length signature still verifies as invalid. The full NIST ACVP set on 0.8.0 returns 1793 passed, 0 failed, 310 skipped, the same totals as 0.7.1, on kxco-post-quantum 1.15.0's runner.
+
+The development dependency `kxco-post-quantum` moves from 1.14.0 to 1.15.0, the release that also pins 0.8.0.
+
 ## 1.5.1 (2026-10-16)
 
 **`@noble/post-quantum` 0.7.0 to 0.7.1, exact pin.** No change to the API or its behaviour.
