@@ -68,7 +68,7 @@ It is not an endorsement of the site, its owner, or its content.
 
 `--file <path>` verifies a manifest you already have. `--json` prints a machine-readable result.
 
-Exit codes are meant for CI: **0** valid, **1** invalid or revoked, **2** could not fetch or parse, **3** rotated.
+Exit codes are meant for CI: **0** valid, **1** invalid or revoked, **2** could not fetch or parse, or could not complete the live key check the manifest declares, **3** rotated. `--require-live-key` also fails a manifest that declares no live key, and `--require-binding` one with no `msgFormat`.
 
 ### `--live`
 
@@ -109,7 +109,8 @@ console.log(result.state)         // 'valid' | 'rotated' | 'invalid' | 'error'
 console.log(result.algorithm)     // 'ML-DSA-65'
 console.log(result.manifestKid)   // '680f9af0bb44de3f'
 console.log(result.site)          // 'target150.com'
-console.log(result.deployment)    // { git_commit: '...', env: 'production', ... }
+console.log(result.signedFields)  // { kid: '...', 'deployment.git_commit': '...', 'deployment.env': 'production' }
+console.log(result.deployment)    // as served: only the fields in signedFields are covered by the signature
 console.log(result.verifiedAtMs)  // timestamp (Date.now()) when verification completed
 ```
 
@@ -126,12 +127,12 @@ const result = await verifyManifest(body)
 
 | `state` | Meaning |
 |---|---|
-| `"valid"` | Signature checks out against the manifest-declared key, and, where the manifest declares `pinAt`, that key matches the live well-known endpoint. |
+| `"valid"` | Signature checks out against the manifest-declared key, the fields `msgFormat` names reproduce `signedMessage`, and, where the manifest declares `pinAt`, `verifyUrl` confirmed that key at the live well-known endpoint on the attestation's own origin. `liveKeyChecked` says whether that live check ran. |
 | `"rotated"` | Signature checks out, but the live well-known endpoint now serves a different key. The site is mid key-rotation: retry shortly. |
-| `"invalid"` | The signature does not verify under the manifest-declared key, or the key identifier is inconsistent with the published key bytes. |
-| `"error"` | The verifier could not run: network failure, malformed JSON, or unsupported algorithm. |
+| `"invalid"` | The signature does not verify under the manifest-declared key, the key identifier is inconsistent with the published key bytes, the manifest fields named by `msgFormat` do not reproduce `signedMessage`, or (`verifyUrl`) the manifest's `site` or `pinAt` points away from where it was served. |
+| `"error"` | The verifier could not run: network failure, malformed JSON, or unsupported algorithm. Also returned when the manifest declares `pinAt` but the live key could not be fetched or read; `signatureValid: true` then says the signature itself verified. |
 
-A `"valid"` result is a precise cryptographic statement: the key this manifest publishes signed its `signedMessage`, and where the manifest declares `pinAt`, `verifyUrl` found that key served there now. For KXCO's manifests `signedMessage` is `{kid}.{deployment.git_commit}.{deployment.env}`, so the key identifier, commit and environment are signed. `site`, `msgFormat` and the other `deployment` fields are read from the manifest as served. Who operates the site is a separate question, covered in [`docs/threat-model.md`](./docs/threat-model.md).
+A `"valid"` result is a precise cryptographic statement: the key this manifest publishes signed its `signedMessage`, and where the manifest declares `pinAt`, `verifyUrl` found that key served there now. For KXCO's manifests `msgFormat` is `{kid}.{deployment.git_commit}.{deployment.env}`. The verifier fills that template from the manifest's own fields and requires the result to equal `signedMessage` byte for byte, so an edited commit or environment is `"invalid"`. The fields it bound are returned in `signedFields`; rely on those, not on `deployment`, which also carries fields the signature does not cover. A value that contains a separator character from the template (a `.` in KXCO's format) is refused as ambiguous. A manifest with no `msgFormat` stays `"valid"` with `binding: "unbound"`; pass `requireBinding: true` to refuse it. `site` is not in KXCO's signed message, so `verifyUrl` instead requires the attestation URL's host to be `site` or a subdomain of it (and, when `site` has a path, the URL to sit under it). Who operates the site is a separate question, covered in [`docs/threat-model.md`](./docs/threat-model.md).
 
 ## For institutions
 
@@ -159,26 +160,28 @@ All exports are re-exported from the main entry point (`import ... from 'kxco-ve
 
 ### `verifyUrl(attestationUrl, opts?) → Promise<VerifyResult>`
 
-Fetches the attestation at `attestationUrl`, verifies the signature under the parameter set the manifest names (ML-DSA-65 or ML-DSA-87), then fetches the live well-known pubkey endpoint declared in the manifest (`publicKey.pinAt`) to detect key rotation. May return `"rotated"` if the live endpoint now serves a different key identifier.
+Fetches the attestation at `attestationUrl`, verifies the signature under the parameter set the manifest names (ML-DSA-65 or ML-DSA-87), then fetches the live well-known pubkey endpoint declared in the manifest (`publicKey.pinAt`) to detect key rotation. May return `"rotated"` if the live endpoint now serves a different key identifier. `pinAt` must resolve to the attestation URL's own origin; an absolute or protocol-relative `pinAt` on another origin is `"invalid"` (code `pinAt_cross_origin`). If the live key cannot be fetched or read, the result is `"error"` with `signatureValid: true`, and the command line exits 2.
 
 ```ts
 verifyUrl(
   attestationUrl: string,
   opts?: {
-    timeoutMs?:      number           // per request, default 3000
+    timeoutMs?:      number           // per request, headers and body, default 3000
     maxBytes?:       number           // max response size to accept, default 200000
     fetchImpl?:      typeof fetch     // override the fetch implementation
-    skipLivePubkey?: boolean          // skip rotation check (no live fetch)
+    skipLivePubkey?: boolean          // skip rotation check (no live fetch); liveKeyChecked is false
+    requireLiveKey?: boolean          // a manifest with no pinAt is an "error" (code pinAt_missing)
+    requireBinding?: boolean          // a manifest with no msgFormat is "invalid" (code msg_format_missing)
   }
 ): Promise<VerifyResult>
 ```
 
-### `verifyManifest(manifestBody) → Promise<VerifyResult>`
+### `verifyManifest(manifestBody, opts?) → Promise<VerifyResult>`
 
 Verify a manifest you already have. Accepts a raw JSON string or a parsed object. Makes no network requests, so the result is `"valid"`, `"invalid"`, or `"error"`, and `"rotated"` belongs to `verifyUrl`.
 
 ```ts
-verifyManifest(manifestBody: string | object): Promise<VerifyResult>
+verifyManifest(manifestBody: string | object, opts?: { requireBinding?: boolean }): Promise<VerifyResult>
 ```
 
 ### `VerifyResult`
@@ -195,6 +198,10 @@ interface VerifyResult {
   error?:          VerifyResultError         // present when state is 'error', 'invalid', or 'rotated'
   attestationUrl?: string
   pubkeyUrl?:      string                    // well-known endpoint URL (when fetched)
+  binding?:        'bound' | 'unbound'       // whether msgFormat bound the manifest fields to signedMessage
+  signedFields?:   Record<string, string>    // fields msgFormat names, by dotted path: the ones the signature covers
+  liveKeyChecked?: boolean                   // verifyUrl: the live well-known key was fetched and compared
+  signatureValid?: boolean                   // the signature verified (also set on a live-check "error")
   verifiedAtMs?:   number                    // Date.now() when verification completed
 }
 
@@ -202,7 +209,7 @@ interface VerifyResultError {
   kind:     'parse' | 'fetch' | 'signature' | 'consistency' | 'rotation'
   code:     string
   message:  string
-  soft?:    boolean   // true when the math succeeded but a soft check failed
+  soft?:    boolean   // no longer set from 1.6.0; see signatureValid
 }
 ```
 
@@ -242,7 +249,7 @@ computeKid(publicKey: Uint8Array | string): Promise<string>
 
 #### `getJsonBody(url, opts?) → Promise<FetchOk | FetchErr>`
 
-Fetch a URL with timeout and size limits, returning the raw body string.
+Fetch a URL with timeout and size limits, returning the raw body string. The timeout covers the whole exchange, headers and body, and holds even if a custom `fetchImpl` ignores the abort signal. A `timeoutMs` or `maxBytes` that is not a positive finite number (`NaN`, `Infinity`, zero, negative) falls back to the default, 3000 ms and 200000 bytes.
 
 ```ts
 getJsonBody(url: string, opts?: GetJsonBodyOpts): Promise<FetchOk | FetchErr>

@@ -14,6 +14,8 @@ A `"valid"` result establishes all of these:
 | The signature was produced by the private key whose public counterpart is in the same manifest body | ML-DSA-87 or ML-DSA-65 verify                                |
 | The kid in the manifest is the actual SHA-256 fingerprint of the embedded public key                | Recomputed before signature verification                     |
 | The same public key is currently being served at the publisher's `pinAt` well-known endpoint        | Second fetch, kid recompute                                  |
+| The manifest fields `msgFormat` names (for KXCO: kid, commit, environment) are the values that were signed | `msgFormat` filled from the manifest and compared with `signedMessage`; listed in `signedFields` |
+| The live key came from the attestation's own origin, and the manifest's `site` is the host it was served from | `verifyUrl` origin and host checks |
 | The manifest body has not been altered in flight between fetch and verification in your process     | Implied by the signature math                                |
 
 ## What "valid" does NOT prove
