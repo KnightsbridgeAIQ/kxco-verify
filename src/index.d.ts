@@ -4,7 +4,11 @@ export interface VerifyResultError {
   kind: 'parse' | 'fetch' | 'signature' | 'consistency' | 'rotation'
   code: string
   message: string
-  /** true when the error is non-fatal (math succeeded but a soft check failed). */
+  /**
+   * Deprecated and no longer set. Before 1.6.0 a failed live key check left
+   * the state "valid" with `soft: true`; it is now state "error" with
+   * `signatureValid: true` on the result.
+   */
   soft?: boolean
   [k: string]: unknown
 }
@@ -27,6 +31,14 @@ export interface VerifyResult {
   attestationUrl?: string
   /** URL of the live well-known pubkey endpoint (only present when fetched) */
   pubkeyUrl?: string
+  /** "bound" when msgFormat, filled from the manifest, equals signedMessage; "unbound" when there is no msgFormat */
+  binding?: 'bound' | 'unbound'
+  /** The manifest fields msgFormat names, by dotted path. Only these are covered by the signature. */
+  signedFields?: Record<string, string>
+  /** verifyUrl: true when the live well-known key was fetched and compared */
+  liveKeyChecked?: boolean
+  /** true when the signature verified, including on an "error" from the live key check */
+  signatureValid?: boolean
   /** Date.now() at the moment verification finished */
   verifiedAtMs?: number
 }
@@ -37,13 +49,22 @@ export interface VerifyUrlOpts {
   fetchImpl?: typeof fetch
   /** When true, skip fetching the live well-known pubkey (no rotation detection). */
   skipLivePubkey?: boolean
+  /** When true, a manifest with no pinAt is an "error" (code pinAt_missing) instead of "valid". */
+  requireLiveKey?: boolean
+  /** When true, a manifest with no msgFormat is "invalid" (code msg_format_missing). */
+  requireBinding?: boolean
 }
 
 /**
  * Verify an attestation manifest you already have in hand.
  * Result is "valid" / "invalid" / "error" — never "rotated" (no live fetch).
  */
-export function verifyManifest(manifestBody: string | object): Promise<VerifyResult>
+export interface VerifyManifestOpts {
+  /** When true, a manifest with no msgFormat is "invalid" (code msg_format_missing). */
+  requireBinding?: boolean
+}
+
+export function verifyManifest(manifestBody: string | object, opts?: VerifyManifestOpts): Promise<VerifyResult>
 
 /**
  * Verify an attestation by URL. May return "rotated" if the live well-known
