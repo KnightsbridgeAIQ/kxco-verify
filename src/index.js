@@ -18,8 +18,10 @@
 // The result envelope is intentionally three-valued so the UI can distinguish
 // signature failure from in-flight key rotation:
 //
-//   "valid"    — signature checks against the manifest's declared kid AND
-//                that kid matches the live well-known pubkey endpoint
+//   "valid"    — signature checks against the manifest's declared kid, the
+//                fields msgFormat names reproduce signedMessage, AND (verifyUrl,
+//                where pinAt is declared) that kid matches the live well-known
+//                pubkey endpoint on the attestation's own origin
 //   "rotated"  — signature checks against the manifest's declared kid, BUT
 //                the live well-known endpoint now serves a different kid
 //                (interpret as: site is in the middle of a key rotation;
@@ -28,8 +30,10 @@
 //                (interpret as: signature is forged, manifest was tampered
 //                with, or the publisher's signing pipeline is broken)
 //
-// All other failure modes (network, malformed JSON, unsupported algorithm)
-// surface as { state: "error", error: {...} }.
+// All other failure modes (network, malformed JSON, unsupported algorithm,
+// and a declared live key check that could not be completed) surface as
+// { state: "error", error: {...} }. When the signature itself verified,
+// `signatureValid` is true on that error result.
 
 import { parseManifest }    from './parse.js'
 import { verifySignature,
@@ -52,6 +56,15 @@ import { getJsonBody }       from './fetch.js'
  * @property {string=}     attestationUrl
  * @property {string=}     pubkeyUrl
  * @property {number=}     verifiedAtMs     — Date.now() at the moment verification finished
+ * @property {'bound'|'unbound'=} binding   — "bound" when msgFormat was rendered from the manifest and equals signedMessage
+ * @property {Record<string,string>=} signedFields — the manifest fields msgFormat names, which the signature therefore covers
+ * @property {boolean=}    liveKeyChecked   — verifyUrl only: true when the live well-known key was fetched and compared
+ * @property {boolean=}    signatureValid   — true when the signature verified, also on an "error" from the live key check
+ */
+
+/**
+ * @typedef {Object} VerifyManifestOpts
+ * @property {boolean} [requireBinding=false] — refuse a manifest with no msgFormat, whose fields cannot be bound to signedMessage
  */
 
 /**
@@ -59,13 +72,24 @@ import { getJsonBody }       from './fetch.js'
  * the user, or already fetched). Does NOT contact the live well-known
  * endpoint — so the result is at best "valid" or "invalid" but never "rotated".
  *
+ * The signature covers `signedMessage` only. When the manifest declares
+ * `msgFormat`, its placeholders are filled from the manifest's own fields and
+ * the result must equal `signedMessage` byte for byte, so the fields it names
+ * are bound to the signature; `signedFields` lists them. A field msgFormat
+ * does not name, `site` in KXCO's format among them, is as served.
+ *
  * @param {string|object} manifestBody — raw JSON body or parsed object
+ * @param {VerifyManifestOpts} [opts]
  * @returns {Promise<VerifyResult>}
  */
-export async function verifyManifest(manifestBody) {
+export async function verifyManifest(manifestBody, opts = {}) {
   const parsed = parseManifest(manifestBody)
   if (!parsed.ok) return { state: 'error', error: parsed.error, verifiedAtMs: Date.now() }
   const m = parsed.manifest
+  const invalid = (error, extra = {}) => ({
+    state: 'invalid', algorithm: m.alg, manifestKid: m.kid, site: m.site, manifestRaw: m.raw,
+    ...extra, error, verifiedAtMs: Date.now(),
+  })
 
   // The publisher's own consistency check: the kid embedded inside the
   // publicKey block must match what manifest.kid says, AND must match the
@@ -74,107 +98,225 @@ export async function verifyManifest(manifestBody) {
   // run the slow signature math.
   const recomputedKid = await computeKid(m.publicKeyHex)
   if (!hexEquals(recomputedKid, m.kid) || !hexEquals(recomputedKid, m.publicKeyKid)) {
-    return {
-      state:       'invalid',
-      algorithm:   m.alg,
-      manifestKid: m.kid,
-      site:        m.site,
-      manifestRaw: m.raw,
-      error: {
-        kind: 'consistency',
-        code: 'kid_mismatch_internal',
-        message: `manifest.kid (${m.kid}) and/or publicKey.kid (${m.publicKeyKid}) disagree with SHA-256(publicKey) (${recomputedKid})`,
-      },
-      verifiedAtMs: Date.now(),
-    }
+    return invalid({
+      kind: 'consistency',
+      code: 'kid_mismatch_internal',
+      message: `manifest.kid (${m.kid}) and/or publicKey.kid (${m.publicKeyKid}) disagree with SHA-256(publicKey) (${recomputedKid})`,
+    })
   }
 
   // The manifest's algorithm, which parseManifest has already bound to the
   // key and signature sizes, is required here as well, so verification runs
   // under that parameter set and no other.
   const sigValid = verifySignature(m.publicKeyHex, m.signedMessage, m.signatureHex, m.alg)
-  return {
-    state:       sigValid ? 'valid' : 'invalid',
-    algorithm:   m.alg,
-    manifestKid: m.kid,
-    site:        m.site,
-    deployment:  m.deployment,
-    manifestRaw: m.raw,
-    error: sigValid ? undefined : {
+  if (!sigValid) {
+    return invalid({
       kind: 'signature',
       code: 'invalid_signature',
       message: 'signature does not verify under the manifest-declared public key',
-    },
-    verifiedAtMs: Date.now(),
+    })
   }
+
+  // The signature is good. Now bind the manifest's fields to what it covers.
+  const bound = bindSignedMessage_(m.raw.manifest, m.signedMessage)
+  if (!bound.ok) return invalid(bound.error, { signatureValid: true })
+  if (bound.binding === 'unbound' && opts.requireBinding) {
+    return invalid({
+      kind: 'consistency',
+      code: 'msg_format_missing',
+      message: 'manifest.msgFormat is missing, so no manifest field can be bound to signedMessage',
+    }, { signatureValid: true, binding: 'unbound' })
+  }
+
+  return {
+    state:          'valid',
+    algorithm:      m.alg,
+    manifestKid:    m.kid,
+    site:           m.site,
+    deployment:     m.deployment,
+    manifestRaw:    m.raw,
+    binding:        bound.binding,
+    signedFields:   bound.signedFields,
+    signatureValid: true,
+    verifiedAtMs:   Date.now(),
+  }
+}
+
+// msgFormat placeholders: `{kid}`, `{site}`, `{deployment.git_commit}` and so on,
+// each a dotted path into the manifest object.
+const PLACEHOLDER_RE = /\{([A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*)\}/g
+
+/**
+ * Render msgFormat from the manifest's own fields and require it to equal
+ * signedMessage exactly. Returns { ok: true, binding, signedFields } or
+ * { ok: false, error }.
+ *
+ * For the rendered string to say which value each field had, the split must
+ * be unique: two placeholders need literal text between them, and no value
+ * may contain a character of that text. Otherwise `{a}.{b}` over "x.y.z"
+ * could be a="x.y", b="z" or a="x", b="y.z", and either would verify.
+ */
+function bindSignedMessage_(manifest, signedMessage) {
+  const format = manifest.msgFormat
+  if (format === undefined) return { ok: true, binding: 'unbound', signedFields: undefined }
+  const fail = (code, message) => ({ ok: false, error: { kind: 'consistency', code, message } })
+  if (typeof format !== 'string') return fail('unsupported_msg_format', 'manifest.msgFormat must be a string')
+
+  const parts = []     // alternating literal, placeholder, literal, ...
+  let last = 0
+  for (const match of format.matchAll(PLACEHOLDER_RE)) {
+    parts.push(format.slice(last, match.index), match[1])
+    last = match.index + match[0].length
+  }
+  parts.push(format.slice(last))
+
+  const separators = new Set()
+  for (let i = 2; i < parts.length - 1; i += 2) {
+    if (parts[i] === '') return fail('unsupported_msg_format', 'manifest.msgFormat has two placeholders with nothing between them, so signedMessage cannot be split unambiguously')
+    for (const ch of parts[i]) separators.add(ch)
+  }
+
+  const signedFields = {}
+  let rendered = ''
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 2 === 0) { rendered += parts[i]; continue }
+    const path = parts[i]
+    const value = resolvePath_(manifest, path)
+    if (value === undefined) {
+      return fail('signed_message_mismatch', `manifest.msgFormat names {${path}}, which is not a string or number in the manifest`)
+    }
+    for (const ch of value) {
+      if (separators.has(ch)) {
+        return fail('signed_message_ambiguous', `manifest field ${path} contains "${ch}", which msgFormat uses as a separator, so signedMessage does not say which value was signed`)
+      }
+    }
+    if (Object.hasOwn(signedFields, path) && signedFields[path] !== value) {
+      return fail('signed_message_mismatch', `manifest.msgFormat names {${path}} twice with different values`)
+    }
+    signedFields[path] = value
+    rendered += value
+  }
+
+  if (rendered !== signedMessage) {
+    return fail('signed_message_mismatch', 'the manifest fields named by msgFormat do not reproduce signedMessage: the manifest was changed after it was signed')
+  }
+  return { ok: true, binding: 'bound', signedFields }
+}
+
+// Own properties only, so `{constructor}` or `{__proto__}` resolve to nothing.
+function resolvePath_(root, path) {
+  let node = root
+  for (const key of path.split('.')) {
+    if (!node || typeof node !== 'object' || !Object.hasOwn(node, key)) return undefined
+    node = node[key]
+  }
+  if (typeof node === 'string') return node
+  if (typeof node === 'number' && Number.isFinite(node)) return String(node)
+  return undefined
+}
+
+// Does the manifest's `site` describe the URL it was served from? The host
+// must be the site's host or a subdomain of it, and when the site carries a
+// path the URL's path must sit under it.
+function siteMatchesUrl_(site, url) {
+  let s
+  try { s = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(site) ? site : `https://${site}`) }
+  catch { return false }
+  const u = new URL(url)
+  const host = u.hostname.toLowerCase()
+  const siteHost = s.hostname.toLowerCase()
+  if (!siteHost || !(host === siteHost || host.endsWith(`.${siteHost}`))) return false
+  if (s.port && s.port !== u.port) return false
+  const sitePath = s.pathname.replace(/\/+$/, '')
+  return sitePath === '' || u.pathname === sitePath || u.pathname.startsWith(`${sitePath}/`)
 }
 
 /**
  * Verify an attestation by URL.
  *
  *   1. Fetch the attestation URL.
- *   2. Parse + math-verify it (as verifyManifest does).
- *   3. If the manifest declared `publicKey.pinAt`, also fetch that endpoint
- *      and compare its kid to the manifest's. A mismatch downgrades a "valid"
- *      result to "rotated" — the signature checks against the kid the
- *      manifest declared, but the live endpoint now serves a different kid.
+ *   2. Parse + math-verify it (as verifyManifest does), and require the
+ *      manifest's `site` to be the host (and path) it was served from.
+ *   3. If the manifest declared `publicKey.pinAt`, fetch that endpoint on the
+ *      attestation's own origin and compare its kid to the manifest's. A
+ *      mismatch downgrades a "valid" result to "rotated". A check that was
+ *      declared but could not be completed is an "error" with
+ *      `signatureValid: true`: the result says "valid" only when the live key
+ *      was confirmed or none was declared (`liveKeyChecked` tells the two apart).
  *
  * @param {string} attestationUrl
- * @param {{ timeoutMs?: number, maxBytes?: number, fetchImpl?: typeof fetch, skipLivePubkey?: boolean }} [opts]
+ * @param {{ timeoutMs?: number, maxBytes?: number, fetchImpl?: typeof fetch, skipLivePubkey?: boolean, requireLiveKey?: boolean, requireBinding?: boolean }} [opts]
  * @returns {Promise<VerifyResult>}
  */
 export async function verifyUrl(attestationUrl, opts = {}) {
-  const t0 = Date.now()
   const fetched = await getJsonBody(attestationUrl, opts)
   if (!fetched.ok) {
     return { state: 'error', error: fetched.error, attestationUrl, verifiedAtMs: Date.now() }
   }
 
-  const result = await verifyManifest(fetched.body)
+  const result = await verifyManifest(fetched.body, { requireBinding: opts.requireBinding })
   result.attestationUrl = attestationUrl
+  const done = () => { result.verifiedAtMs = Date.now(); return result }
 
   // Math failed already; no benefit in fetching the live pubkey.
-  if (result.state !== 'valid' || opts.skipLivePubkey) {
-    result.verifiedAtMs = Date.now()
-    return result
+  if (result.state !== 'valid') return done()
+
+  if (!siteMatchesUrl_(result.site, attestationUrl)) {
+    result.state = 'invalid'
+    result.error = {
+      kind: 'consistency',
+      code: 'site_url_mismatch',
+      message: `manifest.site (${result.site}) is not the host it was served from (${new URL(attestationUrl).host})`,
+    }
+    return done()
   }
 
-  // Resolve pinAt against the attestation URL's origin.
+  result.liveKeyChecked = false
+  if (opts.skipLivePubkey) return done()
+
   const pinAt = result.manifestRaw?.publicKey?.pinAt
   if (typeof pinAt !== 'string' || !pinAt) {
     // No pinAt → publisher didn't tell us where the live pubkey is, so we
-    // cannot detect rotation. Return valid as-is and let the UI explain.
-    result.verifiedAtMs = Date.now()
-    return result
+    // cannot detect rotation. Valid, with liveKeyChecked false, unless the
+    // caller asked for the live check to be mandatory.
+    if (opts.requireLiveKey) {
+      result.state = 'error'
+      result.error = { kind: 'consistency', code: 'pinAt_missing', message: 'manifest declares no publicKey.pinAt, so the live key could not be checked' }
+    }
+    return done()
   }
 
+  // Resolve pinAt against the attestation URL, and keep it on that origin: a
+  // manifest may not choose a different host to vouch for its own key.
   let pubkeyUrl
   try {
-    pubkeyUrl = new URL(pinAt, attestationUrl).toString()
+    pubkeyUrl = new URL(pinAt, attestationUrl)
   } catch (err) {
     result.error = { kind: 'consistency', code: 'invalid_pinAt', message: `manifest.publicKey.pinAt is not a resolvable URL: ${err.message}` }
     result.state = 'invalid'
-    result.verifiedAtMs = Date.now()
-    return result
+    return done()
   }
+  if (pubkeyUrl.origin !== new URL(attestationUrl).origin) {
+    result.state = 'invalid'
+    result.error = { kind: 'consistency', code: 'pinAt_cross_origin', message: `manifest.publicKey.pinAt resolves to ${pubkeyUrl.origin}, not the attestation's origin ${new URL(attestationUrl).origin}` }
+    return done()
+  }
+  pubkeyUrl = pubkeyUrl.toString()
+  result.pubkeyUrl = pubkeyUrl
+
+  // From here, a check that cannot be completed is an error: the result may
+  // not claim the live key matched when it was never compared.
+  const unconfirmed = (error) => { result.state = 'error'; result.error = error; return done() }
 
   const livePk = await getJsonBody(pubkeyUrl, opts)
   if (!livePk.ok) {
-    // Couldn't fetch the live pubkey. Don't downgrade — the math succeeded.
-    // Tell the UI we couldn't confirm rotation status.
-    result.pubkeyUrl = pubkeyUrl
-    result.error = { kind: 'fetch', code: livePk.error.code, message: `could not fetch live pubkey at ${pubkeyUrl}: ${livePk.error.message}`, soft: true }
-    result.verifiedAtMs = Date.now()
-    return result
+    return unconfirmed({ kind: 'fetch', code: livePk.error.code, message: `could not fetch live pubkey at ${pubkeyUrl}: ${livePk.error.message}` })
   }
 
   let liveJson
   try { liveJson = JSON.parse(livePk.body) }
   catch (err) {
-    result.pubkeyUrl = pubkeyUrl
-    result.error = { kind: 'parse', code: 'invalid_live_pubkey_json', message: `live pubkey body is not JSON: ${err.message}`, soft: true }
-    result.verifiedAtMs = Date.now()
-    return result
+    return unconfirmed({ kind: 'parse', code: 'invalid_live_pubkey_json', message: `live pubkey body is not JSON: ${err.message}` })
   }
 
   // Two ways the publisher may serve the kid: explicit "kid" field, or we
@@ -183,21 +325,15 @@ export async function verifyUrl(attestationUrl, opts = {}) {
     ? liveJson.publicKey
     : (typeof liveJson?.value === 'string' ? liveJson.value : null)
   if (!livePubkeyHex) {
-    result.pubkeyUrl = pubkeyUrl
-    result.error = { kind: 'consistency', code: 'live_pubkey_missing', message: 'live well-known endpoint did not return a publicKey field', soft: true }
-    result.verifiedAtMs = Date.now()
-    return result
+    return unconfirmed({ kind: 'consistency', code: 'live_pubkey_missing', message: 'live well-known endpoint did not return a publicKey field' })
   }
   let liveKid
   try { liveKid = await computeKid(livePubkeyHex) }
   catch (err) {
-    result.pubkeyUrl = pubkeyUrl
-    result.error = { kind: 'parse', code: 'invalid_live_pubkey', message: `live pubkey is not hex: ${err.message}`, soft: true }
-    result.verifiedAtMs = Date.now()
-    return result
+    return unconfirmed({ kind: 'parse', code: 'invalid_live_pubkey', message: `live pubkey is not hex: ${err.message}` })
   }
-  result.pubkeyUrl     = pubkeyUrl
-  result.livePubkeyKid = liveKid
+  result.livePubkeyKid  = liveKid
+  result.liveKeyChecked = true
 
   if (!hexEquals(liveKid, result.manifestKid)) {
     // Signature checked against manifest.kid but the well-known now serves
@@ -210,8 +346,7 @@ export async function verifyUrl(attestationUrl, opts = {}) {
     }
   }
 
-  result.verifiedAtMs = Date.now()
-  return result
+  return done()
 }
 
 // Re-export the lower-level helpers for users who want to compose.

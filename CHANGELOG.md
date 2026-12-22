@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.6.0 (2026-12-22)
+
+**Verification results are bound to what was signed.** Behaviour changes, so this is a minor release. Thanks to iblitzc0de for reporting these issues responsibly.
+
+- **`msgFormat` is checked.** `verifyManifest` fills the manifest's `msgFormat` from the manifest's own fields and requires the result to equal `signedMessage`. A manifest whose commit or environment no longer reproduces `signedMessage` is now `"invalid"` (code `signed_message_mismatch`). The bound fields are returned in a new `signedFields` object, with `binding: "bound"`. A value containing a separator character of the template is `"invalid"` (code `signed_message_ambiguous`), as is a template with two adjacent placeholders (code `unsupported_msg_format`). A manifest with no `msgFormat` stays `"valid"` with `binding: "unbound"`; the new `requireBinding` option, and `--require-binding` on the command line, refuse it.
+- **A declared live key check must complete.** When the manifest declares `publicKey.pinAt` and the live key cannot be fetched, parsed or read, `verifyUrl` now returns `"error"` with `signatureValid: true`, where it returned `"valid"` with `soft: true`. The command line exits 2 in that case. `soft` is no longer set. A new `liveKeyChecked` field says whether the live key was compared; it is `false` for a manifest with no `pinAt`, which stays `"valid"` unless the new `requireLiveKey` option or `--require-live-key` is given.
+- **The live key comes from the attestation's own origin.** A `pinAt` that resolves to another origin, absolute or protocol-relative, is `"invalid"` (code `pinAt_cross_origin`) and is not fetched.
+- **`site` must match where the manifest was served.** `verifyUrl` requires the attestation URL's host to be the manifest's `site` or a subdomain of it, and to sit under its path when it has one. Otherwise the result is `"invalid"` (code `site_url_mismatch`).
+- **`getJsonBody`'s timeout covers the body.** The timer now runs until the body has been read, and the call returns on time even when a custom `fetchImpl` ignores the abort signal. A `timeoutMs` or `maxBytes` that is not a positive finite number (`NaN`, `Infinity`, zero or negative) falls back to the default instead of disabling the limit.
+- **Tests.** `test/binding.test.js` adds 16 regression tests. Tests that expected `"valid"` with `soft: true` now expect `"error"` with `signatureValid: true`.
+
+
 ## 1.5.2 (2026-12-20)
 
 **`@noble/post-quantum` 0.7.1 to 0.8.0, exact pin.** No change to the API or its behaviour.
