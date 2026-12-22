@@ -1,10 +1,12 @@
 // Network fetching. Browser-safe (uses global `fetch`), with a hard timeout
-// per request via AbortController so a slow target site cannot hang the
-// verifier. Returns either { ok: true, body, url, status } or
+// per request that covers the whole exchange, headers AND body, so a slow
+// target site cannot hang the verifier. Returns either
+// { ok: true, body, url, status } or
 // { ok: false, error: { kind: 'fetch', code, message } }.
 
 const DEFAULT_TIMEOUT_MS = 3000
 const DEFAULT_MAX_BYTES  = 200_000   // attestation manifests are ~11KB; cap at 200KB
+const MAX_TIMER_MS       = 2_147_483_647  // setTimeout's ceiling; larger values fire at once
 
 /**
  * @typedef {Object} FetchOk
@@ -18,18 +20,26 @@ const DEFAULT_MAX_BYTES  = 200_000   // attestation manifests are ~11KB; cap at 
  * @property {{ kind: 'fetch', code: string, message: string, url?: string, status?: number }} error
  */
 
+// A limit is used only when it is a positive finite number. Anything else,
+// NaN included, would disable the comparison it feeds (`total > NaN` is never
+// true), so it falls back to the default instead.
+function positiveLimit_(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : fallback
+}
+
 /**
  * GET a URL with a timeout, returning the body as a UTF-8 string. Caps the
  * response at maxBytes to defend against memory blow-ups from a hostile
- * target. Does NOT throw — always returns a tagged result.
+ * target. The timeout runs until the body has been read in full. Does NOT
+ * throw — always returns a tagged result.
  *
  * @param {string} url
  * @param {{ timeoutMs?: number, maxBytes?: number, fetchImpl?: typeof fetch }} [opts]
  * @returns {Promise<FetchOk | FetchErr>}
  */
 export async function getJsonBody(url, opts = {}) {
-  const timeoutMs = typeof opts.timeoutMs === 'number' ? opts.timeoutMs : DEFAULT_TIMEOUT_MS
-  const maxBytes  = typeof opts.maxBytes  === 'number' ? opts.maxBytes  : DEFAULT_MAX_BYTES
+  const timeoutMs = Math.min(positiveLimit_(opts.timeoutMs, DEFAULT_TIMEOUT_MS), MAX_TIMER_MS)
+  const maxBytes  = positiveLimit_(opts.maxBytes, DEFAULT_MAX_BYTES)
   const f         = opts.fetchImpl || globalThis.fetch
 
   if (typeof f !== 'function') {
@@ -39,37 +49,57 @@ export async function getJsonBody(url, opts = {}) {
     return errFetch_('invalid_url', 'url must be an absolute http(s) URL', { url })
   }
 
+  // One deadline for the whole exchange. It aborts the request, cancels the
+  // body reader, and rejects a race, so the call returns on time even when a
+  // fetch implementation ignores the abort signal.
   const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
-  let res
-  try {
-    res = await f(url, { signal: ctrl.signal, redirect: 'follow', headers: { 'Accept': 'application/json' } })
-  } catch (err) {
-    clearTimeout(timer)
-    const code = err && err.name === 'AbortError' ? 'timeout' : 'network'
-    return errFetch_(code, code === 'timeout' ? `fetch timed out after ${timeoutMs}ms` : `network error: ${err.message}`, { url })
-  }
-  clearTimeout(timer)
+  const state = { reader: undefined, timedOut: false }
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      state.timedOut = true
+      try { ctrl.abort() } catch {}
+      if (state.reader) state.reader.cancel().catch(() => {})
+      reject(new Error('timeout'))
+    }, timeoutMs)
+  })
+  deadline.catch(() => {})
+  const timeoutErr = () => errFetch_('timeout', `fetch timed out after ${timeoutMs}ms`, { url })
 
-  if (!res.ok) {
-    return errFetch_('http_status', `HTTP ${res.status}`, { url, status: res.status })
-  }
-
-  // Read with a byte cap to prevent OOM on hostile responses.
-  let body
   try {
-    body = await readWithCap_(res, maxBytes)
-  } catch (err) {
-    if (err && err.code === 'too_large') {
-      return errFetch_('too_large', `response exceeded ${maxBytes} bytes`, { url, status: res.status })
+    let res
+    try {
+      res = await Promise.race([
+        f(url, { signal: ctrl.signal, redirect: 'follow', headers: { 'Accept': 'application/json' } }),
+        deadline,
+      ])
+    } catch (err) {
+      if (state.timedOut || (err && err.name === 'AbortError')) return timeoutErr()
+      return errFetch_('network', `network error: ${err && err.message}`, { url })
     }
-    return errFetch_('read', `failed to read response body: ${err.message}`, { url, status: res.status })
-  }
 
-  return { ok: true, url, status: res.status, body }
+    if (!res.ok) {
+      try { await res.body?.cancel?.() } catch {}
+      return errFetch_('http_status', `HTTP ${res.status}`, { url, status: res.status })
+    }
+
+    // Read with a byte cap to prevent OOM on hostile responses.
+    try {
+      const body = await Promise.race([readWithCap_(res, maxBytes, state), deadline])
+      return { ok: true, url, status: res.status, body }
+    } catch (err) {
+      if (err && err.code === 'too_large') {
+        return errFetch_('too_large', `response exceeded ${maxBytes} bytes`, { url, status: res.status })
+      }
+      if (state.timedOut) return timeoutErr()
+      return errFetch_('read', `failed to read response body: ${err && err.message}`, { url, status: res.status })
+    }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
-async function readWithCap_(res, maxBytes) {
+async function readWithCap_(res, maxBytes, state) {
   if (!res.body || typeof res.body.getReader !== 'function') {
     // Fallback for environments without streams: read the whole text, check size.
     const text = await res.text()
@@ -77,6 +107,8 @@ async function readWithCap_(res, maxBytes) {
     return text
   }
   const reader = res.body.getReader()
+  state.reader = reader
+  if (state.timedOut) { reader.cancel().catch(() => {}); throw new Error('timeout') }
   const chunks = []
   let total = 0
   while (true) {

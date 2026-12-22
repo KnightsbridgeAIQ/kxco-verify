@@ -17,7 +17,8 @@
 // Exit codes are meant for CI:
 //   0  valid
 //   1  invalid, or revoked under --live
-//   2  could not reach or parse the target
+//   2  could not reach or parse the target, or could not complete a declared
+//      live key check
 //   3  rotated (the signature checks, but the live key differs)
 
 import { verifyUrl, verifyManifest } from '../src/index.js'
@@ -41,16 +42,21 @@ Options
                           registry cannot be reached, the result is not valid.
   --registry <url>        registry base URL (default https://chain.kxco.ai)
   --licence <key>         licence key for the registry, or set KXCO_LICENCE_KEY
-  --timeout <ms>          network timeout (default 10000)
+  --timeout <ms>          network timeout per request, headers and body (default 10000)
+  --require-live-key      fail (exit 2) when the manifest declares no pinAt, so the
+                          live key cannot be checked
+  --require-binding       fail (exit 1) when the manifest has no msgFormat binding
+                          its fields to the signed message
   --json                  print JSON instead of a human summary
   --help
 
 Exit codes
-  0 valid    1 invalid or revoked    2 fetch/parse error    3 rotated
+  0 valid    1 invalid or revoked    2 fetch/parse error, or live key check
+  not completed    3 rotated
 `.trimStart()
 
 function parseArgs(argv) {
-  const opts = { live: false, json: false, timeout: 10_000, registry: undefined, licence: undefined, file: undefined }
+  const opts = { live: false, json: false, requireLiveKey: false, requireBinding: false, timeout: 10_000, registry: undefined, licence: undefined, file: undefined }
   const positional = []
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -58,6 +64,8 @@ function parseArgs(argv) {
       case '--help': case '-h': opts.help = true; break
       case '--live': opts.live = true; break
       case '--json': opts.json = true; break
+      case '--require-live-key': opts.requireLiveKey = true; break
+      case '--require-binding': opts.requireBinding = true; break
       case '--file': opts.file = argv[++i]; break
       case '--registry': opts.registry = argv[++i]; break
       case '--licence': case '--license': opts.licence = argv[++i]; break
@@ -114,7 +122,18 @@ function render(result, live, opts) {
   if (result.livePubkeyKid && result.livePubkeyKid !== result.manifestKid) {
     console.log(`  live kid     ${result.livePubkeyKid}`)
   }
+  if (result.signedFields) {
+    for (const [field, value] of Object.entries(result.signedFields)) console.log(`  signed       ${field} = ${value}`)
+  } else if (result.binding === 'unbound') {
+    console.log(`  ${ANSI.dim}no msgFormat: only signedMessage itself is covered by the signature${ANSI.reset}`)
+  }
+  if (result.state === 'error' && result.signatureValid) {
+    console.log(`  ${ANSI.dim}the signature verified, but the live key check could not be completed${ANSI.reset}`)
+  }
   if (result.error) console.log(`  ${ANSI.dim}${result.error.message}${ANSI.reset}`)
+  if (result.state === 'valid' && result.liveKeyChecked === false && !result.error) {
+    console.log(`  ${ANSI.dim}live key not checked: the manifest declares no pinAt${ANSI.reset}`)
+  }
 
   if (live) {
     const label = live.ok ? live.record.status : 'unreachable'
@@ -126,7 +145,7 @@ function render(result, live, opts) {
 
   // A valid result means one thing, and people read more into it than it says.
   if (result.state === 'valid') {
-    console.log(`\n${ANSI.dim}This means the key this manifest publishes signed its signedMessage.`)
+    console.log(`\n${ANSI.dim}This means the key this manifest publishes signed its signedMessage, and the fields listed as signed are the ones it covers.`)
     console.log(`It is not an endorsement of the site, its owner, or its content.${ANSI.reset}`)
   }
 }
@@ -147,9 +166,9 @@ async function main() {
 
   let result
   if (opts.file) {
-    result = await verifyManifest(readFileSync(opts.file, 'utf8'))
+    result = await verifyManifest(readFileSync(opts.file, 'utf8'), { requireBinding: opts.requireBinding })
   } else {
-    result = await verifyUrl(opts.url, { timeoutMs: opts.timeout })
+    result = await verifyUrl(opts.url, { timeoutMs: opts.timeout, requireLiveKey: opts.requireLiveKey, requireBinding: opts.requireBinding })
   }
 
   if (result.state === 'error') {

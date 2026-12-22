@@ -114,7 +114,7 @@ test('verifyUrl returns state="error" when the attestation URL serves null', asy
   assert.equal(r.error.code, 'invalid_input')
 })
 
-test('verifyUrl returns "valid" with soft error when the live pubkey body is null', async () => {
+test('verifyUrl returns "error" with signatureValid when the live pubkey body is null', async () => {
   const fxs = await loadFixtures()
   const f = fxs.wallet
   const fakeFetch = async (url) => {
@@ -123,12 +123,12 @@ test('verifyUrl returns "valid" with soft error when the live pubkey body is nul
     throw new Error(`unexpected fetch: ${url}`)
   }
   const r = await verifyUrl(f.attestationUrl, { fetchImpl: fakeFetch })
-  assert.equal(r.state, 'valid')
+  assert.equal(r.state, 'error')
   assert.equal(r.error.code, 'live_pubkey_missing')
-  assert.equal(r.error.soft, true)
+  assert.equal(r.signatureValid, true)
 })
 
-test('verifyUrl returns "valid" with soft error when the live pubkey is not hex', async () => {
+test('verifyUrl returns "error" with signatureValid when the live pubkey is not hex', async () => {
   const fxs = await loadFixtures()
   const f = fxs.wallet
   for (const publicKey of ['zz', 'abc', '+a'.repeat(1952)]) {
@@ -138,9 +138,9 @@ test('verifyUrl returns "valid" with soft error when the live pubkey is not hex'
       throw new Error(`unexpected fetch: ${url}`)
     }
     const r = await verifyUrl(f.attestationUrl, { fetchImpl: fakeFetch })
-    assert.equal(r.state, 'valid', publicKey.slice(0, 8))
+    assert.equal(r.state, 'error', publicKey.slice(0, 8))
     assert.equal(r.error.code, 'invalid_live_pubkey', publicKey.slice(0, 8))
-    assert.equal(r.error.soft, true)
+    assert.equal(r.signatureValid, true)
     assert.equal(r.livePubkeyKid, undefined)
   }
 })
@@ -182,7 +182,7 @@ for (const name of ['wallet', 'target150']) {
     assert.equal(r.error.code, 'live_kid_mismatch')
   })
 
-  test(`verifyUrl returns state="valid" with a soft error when the live pubkey endpoint is unreachable`, async () => {
+  test(`verifyUrl returns state="error" with signatureValid when the live pubkey endpoint is unreachable`, async () => {
     const fxs = await loadFixtures()
     const f = fxs[name]
     const fakeFetch = async (url) => {
@@ -191,9 +191,10 @@ for (const name of ['wallet', 'target150']) {
       throw new Error(`unexpected fetch: ${url}`)
     }
     const r = await verifyUrl(f.attestationUrl, { fetchImpl: fakeFetch })
-    assert.equal(r.state, 'valid')
+    assert.equal(r.state, 'error')
     assert.equal(r.error.kind, 'fetch')
-    assert.equal(r.error.soft, true)
+    assert.equal(r.signatureValid, true)
+    assert.equal(r.liveKeyChecked, false)
   })
 }
 
@@ -204,7 +205,7 @@ test('verifyUrl returns state="error" when the attestation URL itself is unreach
   assert.equal(r.error.kind, 'fetch')
 })
 
-test('verifyUrl returns "valid" with soft error when manifest omits pinAt', async () => {
+test('verifyUrl returns "valid" with liveKeyChecked false when manifest omits pinAt', async () => {
   const fxs = await loadFixtures()
   const f = fxs.wallet
   const obj = JSON.parse(f.attestationBody)
@@ -217,6 +218,7 @@ test('verifyUrl returns "valid" with soft error when manifest omits pinAt', asyn
   assert.equal(r.state, 'valid')
   assert.equal(r.livePubkeyKid, undefined)
   assert.equal(r.error, undefined)
+  assert.equal(r.liveKeyChecked, false)
 })
 
 test('verifyUrl returns "invalid" when manifest.publicKey.pinAt is unresolvable', async () => {
@@ -233,7 +235,7 @@ test('verifyUrl returns "invalid" when manifest.publicKey.pinAt is unresolvable'
   assert.equal(r.error.code, 'invalid_pinAt')
 })
 
-test('verifyUrl returns "valid" with soft error when live pubkey body is malformed JSON', async () => {
+test('verifyUrl returns "error" with signatureValid when live pubkey body is malformed JSON', async () => {
   const fxs = await loadFixtures()
   const f = fxs.wallet
   const fakeFetch = async (url) => {
@@ -242,12 +244,12 @@ test('verifyUrl returns "valid" with soft error when live pubkey body is malform
     throw new Error(`unexpected fetch: ${url}`)
   }
   const r = await verifyUrl(f.attestationUrl, { fetchImpl: fakeFetch })
-  assert.equal(r.state, 'valid')
+  assert.equal(r.state, 'error')
   assert.equal(r.error.code, 'invalid_live_pubkey_json')
-  assert.equal(r.error.soft, true)
+  assert.equal(r.signatureValid, true)
 })
 
-test('verifyUrl returns "valid" with soft error when live pubkey body has no publicKey field', async () => {
+test('verifyUrl returns "error" with signatureValid when live pubkey body has no publicKey field', async () => {
   const fxs = await loadFixtures()
   const f = fxs.wallet
   const fakeFetch = async (url) => {
@@ -256,9 +258,9 @@ test('verifyUrl returns "valid" with soft error when live pubkey body has no pub
     throw new Error(`unexpected fetch: ${url}`)
   }
   const r = await verifyUrl(f.attestationUrl, { fetchImpl: fakeFetch })
-  assert.equal(r.state, 'valid')
+  assert.equal(r.state, 'error')
   assert.equal(r.error.code, 'live_pubkey_missing')
-  assert.equal(r.error.soft, true)
+  assert.equal(r.signatureValid, true)
 })
 
 test('verifyUrl honours skipLivePubkey — does not fetch the well-known endpoint', async () => {

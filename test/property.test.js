@@ -82,8 +82,11 @@ function changeDigit(hexValue, at, by) {
 const master = fc.uint8Array({ minLength: 16, maxLength: 64 })
 const info = fc.string({ minLength: 1, maxLength: 40 })
 const site = fc.string({ minLength: 1, maxLength: 60, unit: 'grapheme' })
-const commit = fc.oneof(fc.stringMatching(/^[0-9a-f]{40}$/), fc.string({ maxLength: 40, unit: 'binary', size: 'medium' }))
-const env = fc.string({ maxLength: 20, unit: 'grapheme' })
+// msgFormat separates the fields with ".", so a value may not contain one: a
+// manifest whose values do is refused as ambiguous (see test/binding.test.js).
+const noDot = (s) => s.replaceAll('.', '_')
+const commit = fc.oneof(fc.stringMatching(/^[0-9a-f]{40}$/), fc.string({ maxLength: 40, unit: 'binary', size: 'medium' }).map(noDot))
+const env = fc.string({ maxLength: 20, unit: 'grapheme' }).map(noDot)
 const notString = fc.anything({ maxDepth: 1 }).filter((v) => typeof v !== 'string')
 
 // Two fixed keys: one publishes, the other plays a different signer.
@@ -315,7 +318,8 @@ test('verifyUrl: whatever JSON the attestation or the live key endpoint serves, 
     const r = await verifyUrl(attestationUrl, { fetchImpl })
     return atAttestation
       ? r.state === 'error' && r.error.kind === 'parse'
-      : ['valid', 'rotated'].includes(r.state) && (r.state === 'rotated' || r.error === undefined || r.error.soft === true)
+      : (['valid', 'rotated'].includes(r.state) && (r.state === 'rotated' || r.error === undefined)) ||
+        (r.state === 'error' && r.signatureValid === true && r.liveKeyChecked === false)
   }), { numRuns: 200 })
 })
 
@@ -333,6 +337,7 @@ test('verifyUrl: the live key decides between valid and rotated, wherever pinAt 
       // A pinAt that resolves to the attestation itself serves the manifest, not a key.
       fc.pre(pubkeyUrl !== attestationUrl)
       const body = clone(base)
+      body.manifest.site = `${host}.example`
       body.publicKey.pinAt = pin
       const live = rotated ? other : signer
       const liveBody = valueField ? { value: hex(live.publicKey) } : { publicKey: hex(live.publicKey) }
