@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.6.0 (Unreleased)
+## 1.6.0 (2026-12-22)
 
 **Verification results are bound to what was signed.** Behaviour changes, so this is a minor release. Thanks to iblitzc0de for reporting these issues responsibly.
 
