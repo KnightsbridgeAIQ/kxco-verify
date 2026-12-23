@@ -2,18 +2,18 @@
 
 ## Supported versions
 
-Only the latest minor on the latest major is supported with security fixes during this v0.x period. Once we reach v1.0, the policy moves to "latest major + previous major".
+Security fixes go into the latest minor release of the current major version.
 
 | Version | Supported |
 |---------|-----------|
-| 0.1.x   | ✅        |
-| < 0.1   | ❌        |
+| 1.7.x   | ✅        |
+| < 1.7   | ❌        |
 
 ## Reporting a vulnerability
 
 **Do not open a public GitHub issue for security reports.**
 
-Email `john@knightsbridgelaw.com` with subject line: `[kxco-verify] SECURITY: <one-line summary>`
+Email `security@kxco.ai` (or open a [private security advisory](https://github.com/KnightsbridgeAIQ/kxco-verify/security/advisories/new)) with subject line: `[kxco-verify] SECURITY: <one-line summary>`
 
 If you need PGP, also fetch the platform's ML-DSA-87 public key from
 `https://chain.kxco.ai/wallet/api/.well-known/kxco-pq-pubkey` and sign your
@@ -43,10 +43,10 @@ extortion, data sale, or public disclosure ahead of the window above.
 
 ## What we treat as out-of-scope
 
-- Anything tracked in [`docs/threat-model.md`](./docs/threat-model.md) under "What 'valid' does NOT prove" or "Attack scenarios the library does NOT defend against". These are deliberate limitations of v0.1.x, called out explicitly. Phase 2 of the brief addresses several of them (registry, transparency log).
+- Anything tracked in [`docs/threat-model.md`](./docs/threat-model.md) under "What 'valid' does NOT prove" or "Attack scenarios the library does NOT defend against". These are deliberate limitations, called out explicitly. Phase 2 of the brief addresses several of them (registry, transparency log).
 - Vulnerabilities in `@noble/post-quantum` itself — report those at [noble-post-quantum/security](https://github.com/paulmillr/noble-post-quantum/security).
 - Vulnerabilities in `verify.kxco.ai`'s deployment infrastructure (nginx, Let's Encrypt, DigitalOcean) — those are the operator's responsibility; the library is portable to any host.
 
 ## Bug bounty
 
-No formal bounty programme yet. We commit to public acknowledgement on every confirmed fix, and to crediting reporters in the changelog unless they request anonymity. Cash bounties may be offered for critical findings at our discretion during this v0.x period.
+No formal bounty programme yet. We commit to public acknowledgement on every confirmed fix, and to crediting reporters in the changelog unless they request anonymity. Cash bounties may be offered for critical findings at our discretion.
