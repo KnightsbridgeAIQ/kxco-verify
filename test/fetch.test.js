@@ -63,3 +63,25 @@ test('getJsonBody respects maxBytes cap', async () => {
   assert.equal(r.ok, false)
   assert.equal(r.error.code, 'too_large')
 })
+
+test('getJsonBody refuses plain http off this machine, and accepts it on loopback', async () => {
+  const ok = async () => new Response('{"a":1}', { status: 200 })
+  for (const url of ['http://example.com/.well-known/kxco-pq-attestation', 'http://10.0.0.5/x']) {
+    const r = await getJsonBody(url, { fetchImpl: ok })
+    assert.equal(r.ok, false, url)
+    assert.equal(r.error.code, 'insecure_url', url)
+  }
+  for (const url of ['https://example.com/x', 'http://localhost:8080/x', 'http://127.0.0.1:8080/x', 'http://[::1]:8080/x']) {
+    const r = await getJsonBody(url, { fetchImpl: ok })
+    assert.equal(r.ok, true, url)
+  }
+})
+
+test('getJsonBody refuses a redirect that steps down to plain http', async () => {
+  let cancelled = false
+  const downgraded = async () => ({ ok: true, status: 200, url: 'http://example.com/x', body: { cancel: async () => { cancelled = true } } })
+  const r = await getJsonBody('https://example.com/x', { fetchImpl: downgraded })
+  assert.equal(r.ok, false)
+  assert.equal(r.error.code, 'insecure_url')
+  assert.equal(cancelled, true)
+})
