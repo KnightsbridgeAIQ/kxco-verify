@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.1 (2026-12-23)
+
+Dependencies. No change to the API or its behaviour.
+
+- **`@noble/post-quantum` 0.8.0 to 0.8.1, pinned exactly.** It brings `@noble/hashes` 2.5.1 and `@noble/curves` 2.5.2. Upstream reports ML-DSA about 15% faster, plus general hardening. kxco-post-quantum 1.16.2 took the same versions through its full gate: the NIST ACVP set passes with the same counts as before (1793 passed, 0 failed) and its interoperability checks pass. The README names the new version.
+- **Development dependencies.** `kxco-post-quantum` 1.15.0 to 1.16.2, so the tests sign with the same noble versions this package verifies with and the tree holds one copy of each. `fast-check` 4.11.1 to 5.0.1: in 5.0, `fc.assert` returns a promise and the default export is gone, so `test/property.test.js` imports the namespace and awaits every assertion; without that, a property that failed would have passed unnoticed. 100 tests pass.
+- **CI.** `github/codeql-action/upload-sarif` moves to its current pinned commit (Dependabot #41).
+
 ## 1.6.0 (2026-12-22)
 
 **Verification results are bound to what was signed.** Behaviour changes, so this is a minor release. Thanks to iblitzc0de for reporting these issues responsibly.
