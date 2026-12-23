@@ -48,6 +48,13 @@ export async function getJsonBody(url, opts = {}) {
   if (typeof url !== 'string' || (!url.startsWith('http://') && !url.startsWith('https://'))) {
     return errFetch_('invalid_url', 'url must be an absolute http(s) URL', { url })
   }
+  // The site's origin is the only thing that vouches for the attestation and
+  // its live key. Over plain http anyone on the path could serve their own
+  // manifest and key, and it would verify, so a URL must be https. Plain http
+  // is accepted only for this machine, where a test or local server runs.
+  if (!isSecureUrl_(url)) {
+    return errFetch_('insecure_url', 'url must be https (plain http is accepted only for localhost)', { url })
+  }
 
   // One deadline for the whole exchange. It aborts the request, cancels the
   // body reader, and rejects a race, so the call returns on time even when a
@@ -76,6 +83,12 @@ export async function getJsonBody(url, opts = {}) {
     } catch (err) {
       if (state.timedOut || (err && err.name === 'AbortError')) return timeoutErr()
       return errFetch_('network', `network error: ${err && err.message}`, { url })
+    }
+
+    // A redirect must not step down to plain http either.
+    if (res.url && !isSecureUrl_(res.url)) {
+      try { await res.body?.cancel?.() } catch {}
+      return errFetch_('insecure_url', `redirected to ${res.url}, which is not https`, { url })
     }
 
     if (!res.ok) {
@@ -125,6 +138,14 @@ async function readWithCap_(res, maxBytes, state) {
   let off = 0
   for (const c of chunks) { merged.set(c, off); off += c.length }
   return new TextDecoder('utf-8').decode(merged)
+}
+
+const LOOPBACK_ = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])
+
+function isSecureUrl_(value) {
+  let u
+  try { u = new URL(value) } catch { return false }
+  return u.protocol === 'https:' || (u.protocol === 'http:' && LOOPBACK_.has(u.hostname))
 }
 
 function errFetch_(code, message, extra = {}) {
