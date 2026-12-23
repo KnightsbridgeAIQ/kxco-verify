@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0 (2026-12-23)
+
+Security hardening.
+
+- **Attestations are fetched over https only.** The site's origin is the only thing that vouches for an attestation and its live key. `verifyUrl` and `getJsonBody` accepted `http://` URLs, so anyone on the path could serve their own manifest and key and the result would say "valid". A plain-http URL now returns the fetch error `insecure_url`, as does a redirect that steps down to plain http. Plain http is still accepted for the loopback interface (`localhost`, `127.0.0.1`, `[::1]`), where a test or local server runs. verify.kxco.ai and every URL in the README were already https.
+
 ## 1.6.1 (2026-12-23)
 
 Dependencies. No change to the API or its behaviour.
