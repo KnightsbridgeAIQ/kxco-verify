@@ -17,7 +17,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import fc from 'fast-check'
+import * as fc from 'fast-check'
 import { mlDsa, mlDsa87, fingerprint } from 'kxco-post-quantum'
 import {
   verifyManifest, verifyUrl, parseManifest, verifySignature,
@@ -93,12 +93,12 @@ const notString = fc.anything({ maxDepth: 1 }).filter((v) => typeof v !== 'strin
 const signer = mlDsa.keypairFromMaster(new Uint8Array(32).fill(7), 'kxco-verify-property-tests-v1')
 const other = mlDsa.keypairFromMaster(new Uint8Array(32).fill(9), 'kxco-verify-property-tests-v1')
 
-test('the harness fails a property that is false', () => {
-  assert.throws(() => fc.assert(fc.property(fc.integer(), (n) => n + 1 === n), { numRuns: 10 }))
+test('the harness fails a property that is false', async () => {
+  await assert.rejects(fc.assert(fc.property(fc.integer(), (n) => n + 1 === n), { numRuns: 10 }))
 })
 
-test('hex helpers: any bytes round-trip, in either case, and the encoding is lowercase', () => {
-  fc.assert(fc.property(fc.uint8Array({ maxLength: 3000, size: 'max' }), (bytes) => {
+test('hex helpers: any bytes round-trip, in either case, and the encoding is lowercase', async () => {
+  await fc.assert(fc.property(fc.uint8Array({ maxLength: 3000, size: 'max' }), (bytes) => {
     const h = bytesToHex(bytes)
     return /^[0-9a-f]*$/.test(h) && h.length === bytes.length * 2 && h === hex(bytes) &&
       Buffer.from(hexToBytes(h)).equals(Buffer.from(bytes)) &&
@@ -106,7 +106,7 @@ test('hex helpers: any bytes round-trip, in either case, and the encoding is low
   }), { numRuns: 300 })
 })
 
-test('hexToBytes: anything but an even-length run of hex digits is refused with a TypeError', () => {
+test('hexToBytes: anything but an even-length run of hex digits is refused with a TypeError', async () => {
   const odd = fc.string({ maxLength: 200, unit: 'binary', size: 'medium' }).filter((s) => s.length % 2 === 1)
   // Even length, with at least one character that is not a hex digit. Placing
   // it inside otherwise valid hex reaches the second digit of a byte, where a
@@ -119,24 +119,24 @@ test('hexToBytes: anything but an even-length run of hex digits is refused with 
     fc.string({ maxLength: 200, unit: 'binary', size: 'medium' })
       .filter((s) => s.length % 2 === 0 && !/^[0-9a-fA-F]*$/.test(s)),
   )
-  fc.assert(fc.property(fc.oneof(odd, notString), (input) => {
+  await fc.assert(fc.property(fc.oneof(odd, notString), (input) => {
     assert.throws(() => hexToBytes(input), (e) => e instanceof TypeError && /even length/.test(e.message))
     return true
   }), { numRuns: 300 })
-  fc.assert(fc.property(evenBad, (input) => {
+  await fc.assert(fc.property(evenBad, (input) => {
     assert.throws(() => hexToBytes(input), (e) => e instanceof TypeError && /malformed hex/.test(e.message))
     return true
   }), { numRuns: 300 })
 })
 
-test('hexEquals: agrees with string equality, and is false for anything that is not a string', () => {
+test('hexEquals: agrees with string equality, and is false for anything that is not a string', async () => {
   const pair = fc.oneof(
     fc.tuple(fc.string({ maxLength: 40, unit: 'binary' }), fc.string({ maxLength: 40, unit: 'binary' })),
     fc.string({ maxLength: 40, unit: 'binary' }).map((s) => [s, s]),
     // Two kids a single digit apart, the case a comparison is most likely to get wrong.
     fc.tuple(fc.stringMatching(/^[0-9a-f]{16}$/), fc.nat(), fc.nat()).map(([s, at, by]) => [s, changeDigit(s, at, by)]),
   )
-  fc.assert(fc.property(pair, notString, ([a, b], junk) => {
+  await fc.assert(fc.property(pair, notString, ([a, b], junk) => {
     return hexEquals(a, b) === (a === b) && hexEquals(a, junk) === false && hexEquals(junk, a) === false
   }), { numRuns: 500 })
 })
@@ -263,12 +263,12 @@ test('verifyManifest: arbitrary text never verifies, and is refused with an erro
   }), { numRuns: 500 })
 })
 
-test('parseManifest: any JSON value that is not a signed manifest, as an object or as text, and text that is not JSON, is refused with a parse error', () => {
+test('parseManifest: any JSON value that is not a signed manifest, as an object or as text, and text that is not JSON, is refused with a parse error', async () => {
   const notJson = fc.string({ maxLength: 300, unit: 'binary', size: 'medium' }).filter((s) => {
     try { JSON.parse(s); return false } catch { return true }
   })
   const value = fc.oneof(fc.object(), fc.jsonValue({ maxDepth: 2 }))
-  fc.assert(fc.property(fc.oneof(value, value.map((v) => JSON.stringify(v)), notJson), (input) => {
+  await fc.assert(fc.property(fc.oneof(value, value.map((v) => JSON.stringify(v)), notJson), (input) => {
     const isText = typeof input === 'string'
     let isJson = false
     if (isText) try { JSON.parse(input); isJson = true } catch { /* not JSON */ }
@@ -280,14 +280,14 @@ test('parseManifest: any JSON value that is not a signed manifest, as an object 
   }), { numRuns: 500 })
 })
 
-test('verifySignature: fails closed on an arbitrary signature', () => {
+test('verifySignature: fails closed on an arbitrary signature', async () => {
   const publicKeyHex = hex(signer.publicKey)
   const message = fc.oneof(fc.uint8Array({ maxLength: 512 }), fc.string({ maxLength: 256 }))
   const junk = fc.oneof(
     fc.uint8Array({ minLength: 3309, maxLength: 3309 }),
     fc.uint8Array({ maxLength: 4000, size: 'max' }),
   )
-  fc.assert(fc.property(message, junk, fc.string({ maxLength: 200, unit: 'binary', size: 'medium' }), (msg, junk, text) => {
+  await fc.assert(fc.property(message, junk, fc.string({ maxLength: 200, unit: 'binary', size: 'medium' }), (msg, junk, text) => {
     if (verifySignature(publicKeyHex, msg, junk) !== false) return false
     if (verifySignature(publicKeyHex, msg, bytesToHex(junk)) !== false) return false
     // Text that is not an even run of hex is refused by the hex decoder with
